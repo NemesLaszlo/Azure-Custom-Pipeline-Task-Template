@@ -7,7 +7,7 @@ It gives you a working task with validated inputs, secret handling, an HTTP clie
 file upload, unit tests on the official mock runner, build/package scripts and CI. Replace the
 example logic with your own and you have a production-ready task.
 
-- Runs on the **Node 20 and Node 24** agent handlers (the handlers currently recommended by Microsoft; Node 6/10/16 are deprecated).
+- Runs on **Node 24**, the newest version that Azure Pipelines agents have, and on Node 20 for agents that are too old for Node 24.
 - Uses `azure-pipelines-task-lib` 5.x and `fetch` from `undici` 6, the package behind the `fetch` built into Node (see [Why undici](#why-undici)).
 - Tested with mocha and `azure-pipelines-task-lib/mock-test`, exactly like Microsoft's own tasks.
 
@@ -40,7 +40,7 @@ Compiled `*.js` files and `dist/*.vsix` are build output and are git-ignored. On
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| Node.js | 20.19 or later, or 24 (24 recommended, see `.nvmrc`) | For building and testing. mocha needs 20.19; the task itself also runs on the older Node 20 of an agent. |
+| Node.js | 24 (`.nvmrc`) or newer | Only for building and testing on your machine. A pipeline runs the task on the Node of its agent, not on yours. |
 | npm | 9+ | Ships with Node. |
 | tfx-cli | installed by `npm install` | Packages the VSIX. No global install needed. |
 | An Azure DevOps organization or server | | To install and run the task. |
@@ -89,7 +89,7 @@ Work through this checklist when you create a task from the template:
 
 ### `task.json`
 
-- **Execution handlers**: both `Node20_1` and `Node24` point at `index.js`. The agent picks the highest handler it supports, so new agents run Node 24 and older ones (for example on Azure DevOps Server 2022) run Node 20. Keep both unless you know every agent is new. To force Node 24 on an agent that has both, set the pipeline variable `AGENT_USE_NODE24=true`.
+- **Execution handlers**: both `Node20_1` and `Node24` point at `index.js`. The agent picks the highest handler it supports, so new agents run Node 24 and older ones (for example on Azure DevOps Server 2022) run Node 20. Keep both: `Node20_1` costs nothing on new agents, and agents before version 4.265.1 have no Node 24. To force Node 24 on an agent that has both, set the pipeline variable `AGENT_USE_NODE24=true`.
 - **`minimumAgentVersion`** is deliberately not set. Setting it makes the server auto-upgrade older agents, which you may not want on-premises. If you ship *only* the `Node24` handler, set `"minimumAgentVersion": "4.265.1"`.
 - **`restrictions`**: `commands.mode: restricted` limits which `##vso` logging commands the task may emit and `settableVariables.allowed` lists the variables it may set. This is Microsoft's recommendation for new tasks and needs agent 2.182.1 or newer.
 - **Groups** (`files`, `advanced`) keep the classic editor tidy. Every input that uses `groupName` must reference a group declared in `groups`.
@@ -110,8 +110,9 @@ Work through this checklist when you create a task from the template:
 The `fetch` built into Node gives up when a server needs more than 300 seconds before it starts to answer, whatever
 `AbortSignal` you pass, and that limit can only be changed through the `undici` package. `apiClient.ts` switches the
 limits off, so a slow server does not fail the task; the job timeout of the pipeline still applies. Set `timeoutMs`
-when you want a limit per request (it covers the whole request, an upload included). Stay on `undici` 6: it supports
-Node 18.17 and later, while version 7 needs Node 20.18.1, which the Node 20 of an agent may not have.
+when you want a limit per request (it covers the whole request, an upload included). The template uses
+`undici` 6 because of the `Node20_1` handler: agents before version 4.260 can bring Node 20.17, and `undici` 7 needs 20.18.1.
+Once you remove that handler, you can use the newest `undici`.
 
 ### Conventions worth keeping
 

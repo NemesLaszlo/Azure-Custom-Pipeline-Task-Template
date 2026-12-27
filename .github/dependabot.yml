@@ -12,9 +12,6 @@ updates:
       # Bump it by hand together with the execution handlers in task.json.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
-      # undici 7 needs Node 20.18.1 or later; the Node 20 of an agent can be older.
-      - dependency-name: "undici"
-        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /
     schedule:

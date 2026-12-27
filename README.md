@@ -30,7 +30,6 @@ example logic with your own and you have a production-ready task.
 ├── vss-extension.json          Extension manifest: id, publisher, version, contributed tasks
 ├── scripts/                    package.js (build, test, stage, tfx), clean.js, make-icons.js
 ├── .github/workflows/ci.yml    Build + test on Node 20 and 24, package the VSIX as an artifact
-├── .github/dependabot.yml      Monthly dependency updates
 └── package.json                Root scripts that drive everything (see Quick start)
 ```
 
@@ -235,7 +234,7 @@ If you have tasks created from the previous version of this template (`node-fetc
 - `fetch` refuses the ports the browsers block, for example 6000 or 10080.
 - The VSIX size limit is 50 MB; keep `node_modules` lean (the package script already leaves dev dependencies out).
 - `npm audit --omit=dev` in the task folder checks what ships. Advisories that show up only without the flag are in the test tools and never reach an agent.
-- Keep `@types/node` on the same major as the Node handler in `task.json` (24 today); `dependabot.yml` ignores major bumps of it for that reason.
+- Keep `@types/node` on the same major as the Node handler in `task.json` (24 today).
 - `showEnvironmentVariables` in `task.json` is `false`; set it to `true` only if your task needs an *Environment variables* section in the classic editor.
 - Cancellation: the agent sends `SIGINT`/`SIGTERM`. Add `process.on('SIGTERM', ...)` in `index.ts` if your task has to clean something up.
 

@@ -15,7 +15,7 @@
   "license": "ISC",
   "dependencies": {
     "azure-pipelines-task-lib": "^5.283.3",
-    "undici": "^6.29.2"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

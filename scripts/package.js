@@ -1,39 +1,49 @@
 // Builds, tests and packages the extension into dist/*.vsix.
 //
-// The VSIX must contain the task's production node_modules, so dev
-// dependencies are pruned before packaging and re-installed afterwards.
+// The package is put together in dist/stage from what the task needs at run time:
+// the compiled code, task.json, the icon and the production node_modules. Sources,
+// tests and dev dependencies stay out of it, and your own node_modules stay as they are.
 //
-// Usage: node scripts/package.js [--rev-version] [--skip-tests]
-//   --rev-version  let tfx bump the patch version in vss-extension.json
+// Usage: node scripts/package.js [--skip-tests]
 //   --skip-tests   package without running the test suite
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const taskDir = path.join(root, 'buildandreleasetask');
-const args = process.argv.slice(2);
-const revVersion = args.includes('--rev-version');
-const skipTests = args.includes('--skip-tests');
+const taskFolder = 'buildandreleasetask';
+const taskDir = path.join(root, taskFolder);
+const stage = path.join(root, 'dist', 'stage');
+const manifest = 'vss-extension.json';
+const skipTests = process.argv.includes('--skip-tests');
+
+// .taskkey is left behind when the task runs locally; it must never ship.
+const leaveOut = ['node_modules', 'tests', 'tsconfig.json', '.taskkey'];
 
 function run(command, cwd = root) {
     console.log(`\n> ${command}`);
     execSync(command, { cwd, stdio: 'inherit' });
 }
 
-run('npm run build', taskDir);
-if (!skipTests) {
-    run('npm test', taskDir);
+function belongsInPackage(source) {
+    return !leaveOut.includes(path.basename(source)) && !/\.(ts|map|log)$/.test(source);
 }
 
-// Running the task locally leaves a .taskkey file behind; it must never ship.
-fs.rmSync(path.join(taskDir, '.taskkey'), { force: true });
+run(skipTests ? 'npm run build' : 'npm test', taskDir); // npm test builds first
 
-run('npm prune --omit=dev', taskDir);
+fs.rmSync(stage, { recursive: true, force: true });
 try {
-    const tfxArgs = ['extension', 'create', '--manifest-globs', 'vss-extension.json', '--output-path', 'dist'];
-    if (revVersion) tfxArgs.push('--rev-version');
-    run(`npx tfx ${tfxArgs.join(' ')}`);
+    fs.cpSync(taskDir, path.join(stage, taskFolder), { recursive: true, filter: belongsInPackage });
+    for (const name of [manifest, 'overview.md', 'images']) {
+        const source = path.join(root, name);
+        if (fs.existsSync(source)) { // an extension without a gallery description has no overview.md
+            fs.cpSync(source, path.join(stage, name), { recursive: true });
+        }
+    }
+    run('npm ci --omit=dev', path.join(stage, taskFolder));
+
+    // --no-install: without it npx would download an unrelated package called "tfx" when tfx-cli is missing.
+    run(`npx --no-install tfx extension create --root dist/stage --manifest-globs ${manifest} --output-path dist`);
 } finally {
-    run('npm ci', taskDir);
+    fs.rmSync(stage, { recursive: true, force: true });
 }

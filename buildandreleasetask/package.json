@@ -6,13 +6,16 @@
   "main": "index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "mocha tests/_suite.js",
-    "test:trace": "cross-env TASK_TEST_TRACE=1 mocha tests/_suite.js"
+    "pretest": "npm run build",
+    "test": "mocha tests/_suite.js tests/_http.js",
+    "pretest:trace": "npm run build",
+    "test:trace": "cross-env TASK_TEST_TRACE=1 mocha tests/_suite.js tests/_http.js"
   },
   "author": "NemesLaszlo",
   "license": "ISC",
   "dependencies": {
-    "azure-pipelines-task-lib": "^5.281.2"
+    "azure-pipelines-task-lib": "^5.283.3",
+    "undici": "^6.29.2"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

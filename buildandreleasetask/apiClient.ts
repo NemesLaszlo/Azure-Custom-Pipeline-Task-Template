@@ -1,4 +1,6 @@
 import tl = require('azure-pipelines-task-lib/task');
+import { Readable } from 'stream';
+import { Agent, fetch, Response } from 'undici';
 
 /**
  * Thrown when the API answers with a non-2xx status. Carries the status code and
@@ -21,16 +23,22 @@ export interface ApiClientOptions {
     baseUrl: string;
     /** Bearer token sent in the Authorization header. */
     token: string;
-    /** Per-request timeout. Defaults to 2 minutes. */
+    /** Longest time a whole request may take. Without it the client waits as long as the server needs. */
     timeoutMs?: number;
+    /** Accept a successful answer without a body (the call returns undefined). Without it such an answer is an error. */
+    allowEmptyResponse?: boolean;
+    /** Receives one line when a request is sent and one when it is answered. Defaults to `tl.debug`. */
+    log?: (line: string) => void;
 }
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-type RequestBody = NonNullable<RequestInit['body']>;
 
 /**
- * Minimal JSON/binary HTTP client built on the global `fetch` that ships with
- * Node 20 and Node 24. No extra dependency (such as node-fetch) is needed.
+ * Minimal JSON/binary HTTP client.
+ *
+ * It uses `fetch` from the `undici` package because the one built into Node gives
+ * up when a server needs more than 300 seconds to answer, and that limit cannot be
+ * changed without `undici`.
  *
  * Keep this class free of task-specific knowledge: it should only know how to
  * talk HTTP, not what the endpoints mean.
@@ -38,16 +46,29 @@ type RequestBody = NonNullable<RequestInit['body']>;
 export class ApiClient {
     private readonly baseUrl: string;
     private readonly token: string;
-    private readonly timeoutMs: number;
+    private readonly timeoutMs?: number;
+    private readonly allowEmptyResponse: boolean;
+    private readonly log: (line: string) => void;
+
+    private readonly dispatcher = new Agent({
+        // 0 switches a time limit off.
+        headersTimeout: 0,
+        bodyTimeout: 0,
+        connect: { timeout: 0 },
+        // 0 opens a connection per request, so a request never fails on one the server has just closed.
+        pipelining: 0,
+    });
 
     constructor(options: ApiClientOptions) {
-        this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+        this.baseUrl = options.baseUrl.endsWith('/') ? options.baseUrl : `${options.baseUrl}/`;
         this.token = options.token;
-        this.timeoutMs = options.timeoutMs ?? 120_000;
+        this.timeoutMs = options.timeoutMs;
+        this.allowEmptyResponse = options.allowEmptyResponse ?? false;
+        this.log = options.log ?? (line => tl.debug(line));
     }
 
     get<T>(path: string): Promise<T> {
-        return this.sendJson<T>('GET', path);
+        return this.send<T>('GET', path);
     }
 
     post<T>(path: string, body?: unknown): Promise<T> {
@@ -58,64 +79,97 @@ export class ApiClient {
         return this.sendJson<T>('PUT', path, body);
     }
 
-    /** Sends raw bytes (for example one chunk of a file) as application/octet-stream. */
-    async sendBinary(path: string, data: Uint8Array, method: HttpMethod = 'POST'): Promise<void> {
-        await this.send(method, path, { 'Content-Type': 'application/octet-stream' }, data);
+    /** Sends `length` raw bytes (for example one chunk of a file) as application/octet-stream. */
+    async sendBinary<T>(path: string, data: Readable, length: number, method: HttpMethod = 'POST'): Promise<T> {
+        // A read error reaches the caller through the request. This listener covers the case
+        // where the request has failed first and nobody reads the stream any more.
+        data.on('error', () => undefined);
+        try {
+            return await this.send<T>(
+                method,
+                path,
+                { 'Content-Type': 'application/octet-stream', 'Content-Length': String(length) },
+                data,
+            );
+        } finally {
+            data.destroy();
+        }
     }
 
-    private async sendJson<T>(method: HttpMethod, path: string, body?: unknown): Promise<T> {
-        const headers: Record<string, string> = body === undefined ? {} : { 'Content-Type': 'application/json' };
-        const response = await this.send(method, path, headers, body === undefined ? undefined : JSON.stringify(body));
+    private sendJson<T>(method: HttpMethod, path: string, body: unknown): Promise<T> {
+        return body === undefined
+            ? this.send<T>(method, path)
+            : this.send<T>(method, path, { 'Content-Type': 'application/json' }, JSON.stringify(body));
+    }
 
-        const text = await response.text();
-        if (!text) {
+    private async send<T>(
+        method: HttpMethod,
+        path: string,
+        headers: Record<string, string> = {},
+        body?: string | Readable,
+    ): Promise<T> {
+        const url = this.resolveUrl(path);
+        this.log(`Sending HTTP ${method} to ${url}`);
+
+        let response: Response;
+        let text: string;
+        try {
+            response = await fetch(url, {
+                method,
+                headers: { Authorization: `Bearer ${this.token}`, ...headers },
+                body,
+                duplex: 'half', // required by fetch when the body is a stream
+                redirect: 'follow',
+                signal: this.timeoutMs === undefined ? undefined : AbortSignal.timeout(this.timeoutMs),
+                dispatcher: this.dispatcher,
+            });
+            // The status of a failed request matters more than a body that cannot be read.
+            text = response.ok ? await response.text() : await response.text().catch(() => '');
+        } catch (err) {
+            // Network-level failure: DNS, connection refused, timeout, TLS, ...
+            throw new Error(`${method} ${url} failed: ${this.describeError(err)}`, { cause: err });
+        }
+
+        if (!response.ok) {
+            this.log(`HTTP request failed. Code: ${response.status}`);
+            throw new ApiError(response.status, method, url, text);
+        }
+
+        this.log('HTTP request success');
+        if (!text && this.allowEmptyResponse) {
             return undefined as T;
         }
         try {
             return JSON.parse(text) as T;
         } catch {
-            throw new Error(`${method} ${response.url} returned a non-JSON response: ${truncate(text, 200)}`);
+            const answer = text ? `a non-JSON response: ${truncate(text, 200)}` : 'an empty response';
+            throw new Error(`${method} ${url} returned HTTP ${response.status} with ${answer}`);
         }
     }
 
-    private async send(method: HttpMethod, path: string, headers: Record<string, string>, body?: RequestBody): Promise<Response> {
-        const url = `${this.baseUrl}/${path.replace(/^\/+/, '')}`;
-        tl.debug(`HTTP ${method} ${url}`);
-
-        let response: Response;
-        try {
-            response = await fetch(url, {
-                method,
-                headers: {
-                    Accept: 'application/json',
-                    Authorization: `Bearer ${this.token}`,
-                    ...headers,
-                },
-                body,
-                redirect: 'follow',
-                signal: AbortSignal.timeout(this.timeoutMs),
-            });
-        } catch (err) {
-            // Network-level failure: DNS, connection refused, timeout, TLS, ...
-            throw new Error(`${method} ${url} failed: ${describeError(err)}`, { cause: err });
+    private resolveUrl(path: string): string {
+        const address = this.baseUrl + path.replace(/^\//, '');
+        if (!URL.canParse(address)) {
+            throw new Error(`Not a valid URL: ${address}`);
         }
+        const url = new URL(address);
+        // fetch refuses a URL with a user name or password in it; the token is what signs the request in.
+        url.username = '';
+        url.password = '';
+        return url.href;
+    }
 
-        if (!response.ok) {
-            const responseBody = await response.text().catch(() => '');
-            throw new ApiError(response.status, method, url, responseBody);
+    private describeError(err: unknown): string {
+        const messages: string[] = [];
+        for (let current = err; current instanceof Error; current = current.cause) {
+            // When every address of a host refuses the connection, only the inner errors have a message.
+            messages.push(current instanceof AggregateError && !current.message
+                ? current.errors.map(inner => (inner instanceof Error ? inner.message : String(inner))).join(', ')
+                : current.message);
         }
-
-        tl.debug(`HTTP ${method} ${url} -> ${response.status}`);
-        return response;
+        // The message about an invalid header value contains the value.
+        return (messages.filter(Boolean).join(': ') || String(err)).replaceAll(`Bearer ${this.token}`, 'Bearer ***');
     }
-}
-
-function describeError(err: unknown): string {
-    if (err instanceof Error) {
-        const cause = (err as Error & { cause?: unknown }).cause;
-        return cause instanceof Error ? `${err.message} (${cause.message})` : err.message;
-    }
-    return String(err);
 }
 
 function truncate(text: string, maxLength: number): string {

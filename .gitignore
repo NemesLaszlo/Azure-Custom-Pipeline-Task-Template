@@ -6,6 +6,7 @@ buildandreleasetask/*.js
 buildandreleasetask/*.js.map
 buildandreleasetask/tests/*.js
 buildandreleasetask/tests/*.js.map
+buildandreleasetask/tests/*.js.log
 *.tsbuildinfo
 
 # Packaged extension

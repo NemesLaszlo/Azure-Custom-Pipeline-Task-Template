@@ -9,11 +9,10 @@
     "test": "npm --prefix buildandreleasetask test",
     "test:trace": "npm --prefix buildandreleasetask run test:trace",
     "clean": "node scripts/clean.js",
-    "package": "node scripts/package.js",
-    "package:rev": "node scripts/package.js --rev-version"
+    "package": "node scripts/package.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   },
   "devDependencies": {
     "tfx-cli": "^0.24.2"

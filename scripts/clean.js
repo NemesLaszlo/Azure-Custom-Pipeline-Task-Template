@@ -1,4 +1,4 @@
-// Removes compiled output and packaged VSIX files. Sources (.ts) are untouched.
+// Removes compiled output, test trace logs and packaged VSIX files. Sources (.ts) are untouched.
 const fs = require('fs');
 const path = require('path');
 
@@ -10,7 +10,7 @@ function removeCompiledJs(dir) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
             if (entry.name !== 'node_modules') removeCompiledJs(full);
-        } else if (/\.js(\.map)?$/.test(entry.name) && fs.existsSync(full.replace(/\.js(\.map)?$/, '.ts'))) {
+        } else if (/\.js(\.map|\.log)?$/.test(entry.name) && fs.existsSync(full.replace(/\.js(\.map|\.log)?$/, '.ts'))) {
             fs.rmSync(full);
             console.log(`removed ${path.relative(root, full)}`);
         }

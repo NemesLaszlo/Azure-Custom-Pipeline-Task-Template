@@ -8,7 +8,7 @@ file upload, unit tests on the official mock runner, build/package scripts and C
 example logic with your own and you have a production-ready task.
 
 - Runs on the **Node 20 and Node 24** agent handlers (the handlers currently recommended by Microsoft; Node 6/10/16 are deprecated).
-- Uses `azure-pipelines-task-lib` 5.x and the global `fetch` built into Node, so there is no HTTP dependency to keep patched.
+- Uses `azure-pipelines-task-lib` 5.x and `fetch` from `undici` 6, the package behind the `fetch` built into Node (see [Why undici](#why-undici)).
 - Tested with mocha and `azure-pipelines-task-lib/mock-test`, exactly like Microsoft's own tasks.
 
 ## Repository layout
@@ -19,7 +19,7 @@ example logic with your own and you have a production-ready task.
 │   ├── task.json               Task definition: id, inputs, output variables, execution handlers
 │   ├── index.ts                Entry point: orchestrates the work and reports the result
 │   ├── inputs.ts               Reads and validates every input in one place
-│   ├── apiClient.ts            Small JSON/binary HTTP client (bearer auth, timeouts, good errors)
+│   ├── apiClient.ts            Small JSON/binary HTTP client (bearer auth, redirects, good errors)
 │   ├── fileUpload.ts           Chunked file upload built on the client
 │   ├── icon.png                32x32 icon shown next to the task in the pipeline editor
 │   ├── tests/                  mocha suite + one script per scenario (see Testing)
@@ -28,7 +28,7 @@ example logic with your own and you have a production-ready task.
 ├── images/extension-icon.png   128x128 icon shown in the extension gallery
 ├── overview.md                 Extension description shown in the gallery (edit per task)
 ├── vss-extension.json          Extension manifest: id, publisher, version, contributed tasks
-├── scripts/                    package.js (build, test, prune, tfx), clean.js, make-icons.js
+├── scripts/                    package.js (build, test, stage, tfx), clean.js, make-icons.js
 ├── .github/workflows/ci.yml    Build + test on Node 20 and 24, package the VSIX as an artifact
 ├── .github/dependabot.yml      Monthly dependency updates
 └── package.json                Root scripts that drive everything (see Quick start)
@@ -40,7 +40,7 @@ Compiled `*.js` files and `dist/*.vsix` are build output and are git-ignored. On
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| Node.js | 20 or 24 (24 recommended, see `.nvmrc`) | Match the handler you ship with. |
+| Node.js | 20.19 or later, or 24 (24 recommended, see `.nvmrc`) | For building and testing. mocha needs 20.19; the task itself also runs on the older Node 20 of an agent. |
 | npm | 9+ | Ships with Node. |
 | tfx-cli | installed by `npm install` | Packages the VSIX. No global install needed. |
 | An Azure DevOps organization or server | | To install and run the task. |
@@ -59,14 +59,13 @@ Compiled `*.js` files and `dist/*.vsix` are build output and are git-ignored. On
 
    ```powershell
    npm run build      # tsc -> buildandreleasetask/*.js
-   npm test           # mocha suite (first run downloads the Node runtime used by the mock runner)
-   npm run package    # build + test + tfx -> dist/<publisher>.<id>-<version>.vsix
+   npm test           # build + mocha suite (first run downloads the Node runtimes used by the mock runner)
+   npm run package    # build + test + stage + tfx -> dist/<publisher>.<id>-<version>.vsix
    ```
 
 4. Upload `dist/*.vsix` to your server or publisher (see [Publishing](#publishing-and-installing)).
 
-Other scripts: `npm run test:trace` shows the task's full output while testing, `npm run clean` removes build output,
-`npm run package:rev` lets tfx bump the patch version of the extension while packaging.
+Other scripts: `npm run test:trace` shows the task's full output while testing, `npm run clean` removes build output.
 
 ## Making it your own
 
@@ -95,18 +94,26 @@ Work through this checklist when you create a task from the template:
 - **`restrictions`**: `commands.mode: restricted` limits which `##vso` logging commands the task may emit and `settableVariables.allowed` lists the variables it may set. This is Microsoft's recommendation for new tasks and needs agent 2.182.1 or newer.
 - **Groups** (`files`, `advanced`) keep the classic editor tidy. Every input that uses `groupName` must reference a group declared in `groups`.
 - **`pickList`** inputs replace free-text "yes/no" strings; the agent validates the value for you.
-- **`filePath`** inputs are resolved by the agent relative to `$(System.DefaultWorkingDirectory)`; `inputs.ts` still resolves relative paths defensively.
+- **`filePath`** inputs are resolved by the agent relative to `$(System.DefaultWorkingDirectory)`; `inputs.ts` still resolves relative paths defensively. For an input that was left empty the agent passes the sources folder, so ask `tl.filePathSupplied()` whether the user gave a file.
 
 ### Source structure
 
 | File | Responsibility |
 | --- | --- |
 | `inputs.ts` | Reads every input, validates it, converts types, masks secrets. Throws `Error` with a readable message. |
-| `apiClient.ts` | `ApiClient` with `get/post/put/sendBinary`, bearer auth, per-request timeout and `ApiError` carrying status + body. Uses the global `fetch`. |
-| `fileUpload.ts` | `uploadFileInChunks()`: validates the file, calls the initialise endpoint, streams chunks with `fs.promises`. |
+| `apiClient.ts` | `ApiClient` with `get/post/put/sendBinary`, bearer auth, redirects and `ApiError` carrying status + body. Every call expects a JSON answer; `allowEmptyResponse` also accepts an empty one. No time limit unless you set `timeoutMs`. Uses `fetch` from `undici`. |
+| `fileUpload.ts` | `uploadFileInChunks()`: validates the file, calls the initialise endpoint, streams the file from the disk chunk by chunk. Adjust the endpoints and the response shape to match your own API. |
 | `index.ts` | Wires it together: inputs -> work -> `tl.setResult`. The `run().catch` at the bottom is the single place that turns an exception into a failed task. |
 
-Conventions worth keeping:
+### Why undici
+
+The `fetch` built into Node gives up when a server needs more than 300 seconds before it starts to answer, whatever
+`AbortSignal` you pass, and that limit can only be changed through the `undici` package. `apiClient.ts` switches the
+limits off, so a slow server does not fail the task; the job timeout of the pipeline still applies. Set `timeoutMs`
+when you want a limit per request (it covers the whole request, an upload included). Stay on `undici` 6: it supports
+Node 18.17 and later, while version 7 needs Node 20.18.1, which the Node 20 of an agent may not have.
+
+### Conventions worth keeping
 
 - Always throw `Error` objects, never strings. `tl.setResult(Failed, err.message)` prints `undefined` for a thrown string.
 - Call `tl.setSecret()` on any secret input right after reading it, and prefer secret pipeline variables (`$(MyToken)`) so the agent masks the value everywhere.
@@ -146,21 +153,25 @@ Running locally creates a `.taskkey` file next to `index.js`; it is git-ignored.
 npm test              # or: npm run test:trace  (prints the full task output)
 ```
 
-- `tests/_suite.ts` is the mocha suite. Each `it()` runs one script from `tests/` in a separate process through `MockTestRunner` and asserts on `succeeded`, `errorIssues`, `warningIssues` and `stdout`.
-- The scenario scripts (`success.ts`, `skip-existing.ts`, ...) use `TaskMockRunner` to set inputs and to replace `./apiClient` and `./fileUpload` with the fakes from `tests/fakes.ts`. Nothing touches the network or the file system.
+- `tests/_suite.ts` runs the task. Each `it()` runs one script from `tests/` in a separate process through `MockTestRunner` and asserts on `succeeded`, `errorIssues`, `warningIssues` and `stdout`.
+- `tests/_http.ts` checks `apiClient.ts` and `fileUpload.ts` against a real HTTP server on localhost (`tests/server.ts`). It runs on the Node version that runs mocha.
+- The scenario scripts (`success.ts`, `skip-existing.ts`, ...) use `TaskMockRunner` to set inputs and to replace `./apiClient` and `./fileUpload` with the fakes from `tests/fakes.ts`, so they touch neither the network nor the file system. `end-to-end.ts` uses no fakes: it runs the real client and upload against a server on localhost.
 - `registerMock()` matches the **exact** `require()` string used in `index.ts` (`'./apiClient'`), so keep those paths in sync.
-- `MockTestRunner` runs the task with the Node version of the highest handler in `task.json` (Node 24). It downloads that runtime once into `~/azure-pipelines-task-lib/_download/`, so the first test run needs network access.
+- The suite runs every scenario once per handler in `task.json` (Node 20 and Node 24). `MockTestRunner` downloads these runtimes once into `~/azure-pipelines-task-lib/_download/`, so the first test run needs network access.
 
 ## Packaging
 
 ```powershell
 npm run package          # dist/<publisher>.<extension-id>-<version>.vsix
-npm run package:rev      # same, but tfx bumps the patch version in vss-extension.json
 ```
 
-`scripts/package.js` builds, runs the tests, prunes dev dependencies from the task folder (the VSIX must contain
-`node_modules`, but only the production ones), runs `tfx extension create` and restores the dev dependencies.
-The CI workflow does the same and uploads the VSIX as a build artifact.
+`scripts/package.js` builds, runs the tests, copies what the task needs at run time to `dist/stage`, installs the
+production `node_modules` there (the VSIX must contain them) and runs `tfx extension create`. Sources, tests and dev
+dependencies are not in the package. A new file type the task needs at run time is copied too, unless `leaveOut` or
+`belongsInPackage()` in the script excludes it.
+The CI workflow does the same and uploads the VSIX as a build artifact. Raise both versions by hand before you package a
+release (see [Versioning rules](#versioning-rules)); `tfx --rev-version` raises only the one of the extension, and agents
+would keep the old task.
 
 ## Publishing and installing
 
@@ -174,10 +185,10 @@ The CI workflow does the same and uploads the VSIX as a build artifact.
 ### Azure DevOps Services (Marketplace)
 
 1. Create a publisher at <https://marketplace.visualstudio.com/manage> and put its id into `vss-extension.json` -> `publisher`.
-2. Upload the `.vsix` in the portal, or run:
+2. Upload the `.vsix` in the portal, or publish the one `npm run package` made:
 
    ```powershell
-   npx tfx extension publish --manifest-globs vss-extension.json --share-with <your-organization> --token <marketplace-PAT>
+   npx tfx extension publish --vsix dist/<file>.vsix --share-with <your-organization> --token <marketplace-PAT>
    ```
 
 3. Keep the extension **private** and share it with your organizations unless you want it public.
@@ -208,19 +219,21 @@ If your task name collides with a built-in task, reference it by GUID: `- task: 
 
 If you have tasks created from the previous version of this template (`node-fetch`, `azure-pipelines-task-lib` 3.x, no tests), this is the migration path:
 
-1. Copy `tsconfig.json`, `package.json`, `tests/` and the root files (`package.json`, `scripts/`, `.gitignore`, `.github/`) from this repository.
-2. Drop `node-fetch`, `@types/node-fetch`, `@types/q` and `sync-request`; use `apiClient.ts` (global `fetch`) instead. The old `apiRequest()` and `uploadFile()` map 1:1 to `ApiClient` and `uploadFileInChunks()`.
+1. Copy `tsconfig.json`, `package.json`, `tests/` and the root files (`package.json`, `scripts/`, `.gitignore`, `.github/`) from this repository. Copy and rewrite `overview.md` too if your `vss-extension.json` has a `content.details` entry; without one leave it out, the package script skips it.
+2. Drop `node-fetch`, `@types/node-fetch`, `@types/q` and `sync-request`; use `apiClient.ts` (`fetch` from `undici`) instead. The old `apiRequest()` and `uploadFile()` map to `ApiClient` and `uploadFileInChunks()`.
 3. Replace `throw "message"` with `throw new Error("message")` everywhere; otherwise failed tasks show `undefined` as the reason.
-4. Move input reading into an `inputs.ts` and call `tl.setSecret()` on the PAT. Replace string "yes"/"no" inputs with `boolean` or `pickList`.
+4. Move input reading into an `inputs.ts` and call `tl.setSecret()` on the PAT. Replace string "yes"/"no" inputs with `boolean` or `pickList` only together with a new major version: a changed input name, type or accepted value breaks the pipelines that use the task.
 5. In `task.json` set a valid GUID `id` (the old template shipped `custom-id`), add the `Node24` handler next to `Node20_1`, add `groups` for any `groupName` you use, add `outputVariables` / `restrictions` if you set variables.
-6. Stop committing `index.js`, `.taskkey` and `.vsix` files; build output is produced by `npm run build` / `npm run package`.
+6. Stop committing `.taskkey` and `.vsix` files, and `index.js` as well unless you package straight from the folder. In that case commit every compiled file the task loads (`index.js`, `inputs.js`, `apiClient.js`, `fileUpload.js`), and take `buildandreleasetask/*.js` out of `.gitignore` and out of what `scripts/clean.js` removes.
 7. Add tests for the success path and each validation failure, then let CI run them on Node 20 and 24.
 
 ## Known limitations and tips
 
-- The global `fetch` does not honour the agent proxy settings (`Agent.ProxyUrl`). If your agents sit behind a proxy, read `tl.getHttpProxyConfiguration()` and pass an `undici` `ProxyAgent` as the `dispatcher` in `apiClient.ts`.
-- The VSIX size limit is 50 MB; keep `node_modules` lean (the package script already prunes dev dependencies).
-- `npm audit` may flag transitive packages pulled in by `azure-pipelines-task-lib` itself (for example `braces` via `shelljs`). They only run against patterns the task supplies, never against pipeline input; if no patched version exists, dismiss the alert as "vulnerable code is not actually used" and let Dependabot pick up the fix when Microsoft ships one.
+- `fetch` does not honour the agent proxy settings (`Agent.ProxyUrl`). If your agents sit behind a proxy, read `tl.getHttpProxyConfiguration()` and replace the `Agent` in `apiClient.ts` with a `ProxyAgent` of `undici`; it takes the same options plus `uri` and `token`.
+- `fetch` drops the `Authorization` header when a redirect leads to another host, port or scheme, and it cannot repeat an upload after a 307 or 308 redirect. Use the final address as the base URL.
+- `fetch` refuses the ports the browsers block, for example 6000 or 10080.
+- The VSIX size limit is 50 MB; keep `node_modules` lean (the package script already leaves dev dependencies out).
+- `npm audit --omit=dev` in the task folder checks what ships. Advisories that show up only without the flag are in the test tools and never reach an agent.
 - Keep `@types/node` on the same major as the Node handler in `task.json` (24 today); `dependabot.yml` ignores major bumps of it for that reason.
 - `showEnvironmentVariables` in `task.json` is `false`; set it to `true` only if your task needs an *Environment variables* section in the classic editor.
 - Cancellation: the agent sends `SIGINT`/`SIGTERM`. Add `process.on('SIGTERM', ...)` in `index.ts` if your task has to clean something up.

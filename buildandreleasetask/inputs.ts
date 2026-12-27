@@ -63,7 +63,14 @@ export function readInputs(): TaskInputs {
         .map(line => line.trim())
         .filter(line => line.length > 0);
 
-    const secondaryFilePath = tl.getPathInput('secondaryFilePath', false)?.trim();
+    // The agent fills an empty filePath input with the sources folder, so its value alone does
+    // not tell whether the user gave a file. tl.filePathSupplied() does.
+    if (!tl.filePathSupplied('primaryFilePath')) {
+        throw new Error('Input required: primaryFilePath');
+    }
+    const secondaryFilePath = tl.filePathSupplied('secondaryFilePath')
+        ? tl.getPathInputRequired('secondaryFilePath').trim()
+        : undefined;
 
     return {
         apiUrl,
@@ -72,7 +79,7 @@ export function readInputs(): TaskInputs {
         versionString: tl.getInputRequired('versionString').trim(),
         onExisting,
         markActive: tl.getBoolInput('markActive', false),
-        primaryFilePath: resolvePath(tl.getPathInputRequired('primaryFilePath'), workingDirectory),
+        primaryFilePath: resolvePath(tl.getPathInputRequired('primaryFilePath').trim(), workingDirectory),
         secondaryFilePath: secondaryFilePath ? resolvePath(secondaryFilePath, workingDirectory) : undefined,
         publishDate,
         changelog,

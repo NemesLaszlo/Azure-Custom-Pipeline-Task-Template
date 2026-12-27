@@ -12,7 +12,7 @@ export interface UploadInitResponse {
  *   1. GET  /api/file-upload/initialize            -> { fileId }
  *   2. POST /api/file-upload/{fileId}/append        (one call per chunk, raw bytes)
  *
- * Adjust the endpoints and the response shape to match your own API.
+ * Every chunk is streamed from the disk, so its size does not matter for the memory.
  * Returns the server-side file id so the caller can reference the upload.
  */
 export async function uploadFileInChunks(client: ApiClient, filePath: string, chunkSizeBytes: number): Promise<string> {
@@ -27,38 +27,28 @@ export async function uploadFileInChunks(client: ApiClient, filePath: string, ch
         throw new Error(`File is empty: ${filePath}`);
     }
 
-    const chunkCount = Math.ceil(stats.size / chunkSizeBytes);
-    console.log(`Uploading ${path.basename(filePath)} (${formatBytes(stats.size)}) in ${chunkCount} chunk(s)...`);
-
+    console.log(`Starting file upload of ${path.basename(filePath)} from: ${filePath}.`);
     const init = await client.get<UploadInitResponse>('/api/file-upload/initialize');
     if (!init?.fileId) {
         throw new Error('Upload initialisation did not return a file id.');
     }
 
-    const handle = await fs.promises.open(filePath, 'r');
-    try {
-        const buffer = Buffer.alloc(Math.min(chunkSizeBytes, stats.size));
-        for (let index = 0; index < chunkCount; index++) {
-            const position = index * chunkSizeBytes;
-            const length = Math.min(chunkSizeBytes, stats.size - position);
-            const { bytesRead } = await handle.read(buffer, 0, length, position);
-            if (bytesRead !== length) {
-                throw new Error(`Short read while uploading ${filePath}: expected ${length} bytes, got ${bytesRead}.`);
-            }
+    const chunkCount = Math.ceil(stats.size / chunkSizeBytes);
+    console.log(`Uploading ${stats.size} bytes in ${chunkCount} chunks. File id: ${init.fileId}`);
 
-            console.log(`  chunk ${index + 1}/${chunkCount} (${formatBytes(length)})`);
-            await client.sendBinary(`/api/file-upload/${encodeURIComponent(init.fileId)}/append`, buffer.subarray(0, bytesRead));
-        }
-    } finally {
-        await handle.close();
+    for (let index = 0; index < chunkCount; index++) {
+        const start = index * chunkSizeBytes;
+        const length = Math.min(chunkSizeBytes, stats.size - start);
+        const end = start + length - 1; // inclusive
+
+        console.log(`Uploading chunk ${index + 1} of ${chunkCount}: Start=${start}, End=${end}, Length=${length}`);
+        await client.sendBinary(
+            `/api/file-upload/${encodeURIComponent(init.fileId)}/append`,
+            fs.createReadStream(filePath, { start, end }),
+            length,
+        );
     }
 
-    console.log(`Upload complete: ${path.basename(filePath)} -> file id ${init.fileId}`);
+    console.log(`File upload complete for ${filePath}`);
     return init.fileId;
-}
-
-function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
